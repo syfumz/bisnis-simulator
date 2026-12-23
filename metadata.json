@@ -1,0 +1,6 @@
+{
+  "name": "Kota Niaga 3D — Simulator Bisnis",
+  "description": "Game simulasi bisnis 3D interaktif berbasis Three.js dengan karakter third-person, lingkungan kota modern modular, bangunan bisnis yang bisa dimasuki, dan kontrol penuh untuk PC serta Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
