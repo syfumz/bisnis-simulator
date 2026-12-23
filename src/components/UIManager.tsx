@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { GraphicsQuality, HudSnapshot, TouchMode } from '../game/types';
+import type { GraphicsQuality, HudSnapshot, TimeOfDayMode, TouchMode } from '../game/types';
 import { GameHUD } from './GameHUD';
 import { PauseMenu } from './PauseMenu';
 import { TitleScreen } from './TitleScreen';
@@ -13,6 +13,9 @@ interface UIManagerProps {
   onBackToTitle: () => void;
   onSetQuality: (q: GraphicsQuality) => void;
   onSetTouchMode: (m: TouchMode) => void;
+  onSetTimeMode: (mode: TimeOfDayMode) => void;
+  onSetShowFpsMonitor: (show: boolean) => void;
+  onToggleFullscreen: () => void;
   onToggleMute: () => void;
   onResetPosition: () => void;
   onInteract: () => void;
@@ -37,6 +40,9 @@ export function UIManager({
   onBackToTitle,
   onSetQuality,
   onSetTouchMode,
+  onSetTimeMode,
+  onSetShowFpsMonitor,
+  onToggleFullscreen,
   onToggleMute,
   onResetPosition,
   onInteract,
@@ -66,6 +72,7 @@ export function UIManager({
         hud={hud}
         onInteract={onInteract}
         onOpenMenu={onOpenMenu}
+        onToggleFullscreen={onToggleFullscreen}
         onToggleMute={onToggleMute}
       />
 
@@ -84,6 +91,9 @@ export function UIManager({
           onResume={onResume}
           onSetQuality={onSetQuality}
           onSetTouchMode={onSetTouchMode}
+          onSetTimeMode={onSetTimeMode}
+          onSetShowFpsMonitor={onSetShowFpsMonitor}
+          onToggleFullscreen={onToggleFullscreen}
           onToggleMute={onToggleMute}
           onResetPosition={onResetPosition}
           onBackToTitle={onBackToTitle}

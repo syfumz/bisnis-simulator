@@ -26,6 +26,7 @@ export class PlayerController {
   yaw = Math.PI; // Facing North (-Z) straight toward NusaMart entrance
   private vx = 0;
   private vz = 0;
+  private turnRate = 0;
   private walkSpeed = 4.2;
   private runSpeed = 7.4;
 
@@ -169,13 +170,17 @@ export class PlayerController {
     const speed = Math.hypot(this.vx, this.vz);
 
     // Rotate character smoothly toward movement direction
+    let frameTurnRate = 0;
     if (speed > 0.25 && inputMag > 0.05) {
       const targetYaw = Math.atan2(this.vx, this.vz);
       let deltaYaw = targetYaw - this.yaw;
       while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
       while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
-      this.yaw += deltaYaw * (1 - Math.exp(-14 * dt));
+      const yawStep = deltaYaw * (1 - Math.exp(-14 * dt));
+      this.yaw += yawStep;
+      frameTurnRate = THREE.MathUtils.clamp(yawStep / Math.max(dt, 0.001), -6, 6);
     }
+    this.turnRate = THREE.MathUtils.lerp(this.turnRate, frameTurnRate, 1 - Math.exp(-10 * dt));
 
     // Determine animation state
     let animState: CharacterAnimState = 'idle';
@@ -192,7 +197,7 @@ export class PlayerController {
       animState = isRunning ? 'run' : 'walk';
     }
 
-    this.character.updateAnimation(dt, speed, isRunning, animState, actionProgress);
+    this.character.updateAnimation(dt, speed, isRunning, animState, actionProgress, this.turnRate);
     this.syncMesh();
 
     return {

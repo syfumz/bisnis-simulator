@@ -4,6 +4,8 @@ export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type TouchMode = 'auto' | 'always' | 'hidden';
 
+export type TimeOfDayMode = 'auto' | 'morning' | 'noon' | 'sunset' | 'night';
+
 export type CharacterAnimState =
   | 'idle'
   | 'walk'
@@ -116,6 +118,7 @@ export interface HudSnapshot {
   isRunning: boolean;
   clockText: string;
   dayPeriod: 'Pagi' | 'Siang' | 'Sore' | 'Malam';
+  timeMode: TimeOfDayMode;
   business: BusinessSnapshot;
   activePrompt: ActiveInteractable | null;
   toast: { id: number; message: string } | null;
@@ -123,6 +126,10 @@ export interface HudSnapshot {
   touchMode: TouchMode;
   muted: boolean;
   fps: number;
+  frameTimeMs: number;
+  showFpsMonitor: boolean;
+  isFullscreen: boolean;
+  fullscreenSupported: boolean;
   stageLabel: string;
 }
 

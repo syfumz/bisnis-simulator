@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { UIManager } from './components/UIManager';
 import { MINIMARKET_BLUEPRINT } from './game/businessConfig';
 import { GameScene } from './game/GameScene';
-import type { GraphicsQuality, HudSnapshot, TouchMode } from './game/types';
+import type { GraphicsQuality, HudSnapshot, TimeOfDayMode, TouchMode } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -13,6 +13,7 @@ const INITIAL_HUD: HudSnapshot = {
   isRunning: false,
   clockText: '08:30',
   dayPeriod: 'Pagi',
+  timeMode: 'auto',
   business: {
     id: MINIMARKET_BLUEPRINT.id,
     name: MINIMARKET_BLUEPRINT.name,
@@ -32,6 +33,10 @@ const INITIAL_HUD: HudSnapshot = {
   touchMode: 'auto',
   muted: false,
   fps: 60,
+  frameTimeMs: 16.7,
+  showFpsMonitor: false,
+  isFullscreen: false,
+  fullscreenSupported: true,
   stageLabel: 'Tahap 1 · Prototype 3D',
 };
 
@@ -72,6 +77,11 @@ export default function App() {
   const handleBackToTitle = () => sceneRef.current?.setPhase('title');
   const handleSetQuality = (q: GraphicsQuality) => sceneRef.current?.setQuality(q);
   const handleSetTouchMode = (m: TouchMode) => sceneRef.current?.setTouchMode(m);
+  const handleSetTimeMode = (mode: TimeOfDayMode) => sceneRef.current?.setTimeMode(mode);
+  const handleSetShowFpsMonitor = (show: boolean) => sceneRef.current?.setShowFpsMonitor(show);
+  const handleToggleFullscreen = () => {
+    void sceneRef.current?.toggleFullscreen();
+  };
   const handleToggleMute = () => sceneRef.current?.toggleMute();
   const handleResetPosition = () => sceneRef.current?.resetPlayerPosition();
   const handleInteract = () => sceneRef.current?.triggerInteract();
@@ -115,6 +125,9 @@ export default function App() {
         onBackToTitle={handleBackToTitle}
         onSetQuality={handleSetQuality}
         onSetTouchMode={handleSetTouchMode}
+        onSetTimeMode={handleSetTimeMode}
+        onSetShowFpsMonitor={handleSetShowFpsMonitor}
+        onToggleFullscreen={handleToggleFullscreen}
         onToggleMute={handleToggleMute}
         onResetPosition={handleResetPosition}
         onInteract={handleInteract}

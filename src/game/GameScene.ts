@@ -1,9 +1,17 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Sky } from 'three/addons/objects/Sky.js';
 import { AudioManager } from './audio';
 import { ACTIVE_BUSINESS_BLUEPRINTS, MINIMARKET_BLUEPRINT } from './businessConfig';
 import { BuildingManager } from './BuildingManager';
 import { BusinessManager } from './BusinessManager';
+import {
+  exitAppFullscreen,
+  isFullscreenActive,
+  isFullscreenSupported,
+  requestAppFullscreen,
+  subscribeFullscreenChange,
+} from './fullscreen';
 import { createArticulatedCharacter, PLAYER_PALETTE } from './geometry/characterMesh';
 import { InteractionManager } from './InteractionManager';
 import { PlayerController } from './PlayerController';
@@ -14,9 +22,35 @@ import type {
   GamePhase,
   GraphicsQuality,
   HudSnapshot,
+  TimeOfDayMode,
   TouchMode,
 } from './types';
 import { WorldManager } from './WorldManager';
+
+const TIME_PRESET_MINUTES: Record<Exclude<TimeOfDayMode, 'auto'>, number> = {
+  morning: 8 * 60 + 30,
+  noon: 12 * 60 + 30,
+  sunset: 17 * 60 + 25,
+  night: 20 * 60 + 45,
+};
+
+// Reusable scratch colors/vectors for zero-alloc lighting updates
+const _sunDir = new THREE.Vector3();
+const _colDaySun = new THREE.Color('#fff2d6');
+const _colMorningSun = new THREE.Color('#ffddb0');
+const _colSunsetSun = new THREE.Color('#ff8e4b');
+const _colMoonSun = new THREE.Color('#7ca6e8');
+const _colDayHemiSky = new THREE.Color('#b8dcff');
+const _colSunsetHemiSky = new THREE.Color('#f4a67e');
+const _colNightHemiSky = new THREE.Color('#273959');
+const _colDayHemiGround = new THREE.Color('#5a6850');
+const _colNightHemiGround = new THREE.Color('#1d2430');
+const _colDayFog = new THREE.Color('#bdd7ec');
+const _colSunsetFog = new THREE.Color('#df9b7a');
+const _colNightFog = new THREE.Color('#141e2e');
+const _colNightSky = new THREE.Color('#0c1524');
+const _tmpColor = new THREE.Color();
+const _tmpColor2 = new THREE.Color();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -55,10 +89,17 @@ export class GameScene {
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private sky: Sky;
+  private fog: THREE.Fog;
   private isSoftwareGl: boolean;
   private phase: GamePhase = 'title';
   private quality: GraphicsQuality = 'medium';
   private touchMode: TouchMode = 'auto';
+  private timeMode: TimeOfDayMode = 'auto';
+  private showFpsMonitor = false;
+  private isFullscreen = false;
+  private unsubFullscreen: (() => void) | null = null;
+  private elapsedSeconds = 0;
 
   private colliders: AABBCollider[] = [];
   private timeMinutes = 8 * 60 + 30; // Start at 08:30 Pagi
@@ -72,6 +113,7 @@ export class GameScene {
   private fpsAccum = 0;
   private fpsFrames = 0;
   private fpsValue = 60;
+  private frameTimeMs = 16.7;
   private lastIsRunning = false;
 
   // Mouse drag camera state (no mandatory pointer lock so laptop/iframe/touch stay comfy)
@@ -102,10 +144,26 @@ export class GameScene {
 
     container.appendChild(this.renderer.domElement);
 
-    // Scene, richer daylight sky color & horizon-matched Fog
+    // Scene, atmospheric Sky dome & horizon-matched Fog
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#a4cdec');
-    this.scene.fog = new THREE.Fog('#bdd8ee', 46, 126);
+    this.fog = new THREE.Fog('#bdd7ec', 48, 138);
+    this.scene.fog = this.fog;
+
+    // Atmospheric scattering Sky dome (with subtle drifting volumetric clouds)
+    this.sky = new Sky();
+    this.sky.scale.setScalar(420);
+    const skyUniforms = this.sky.material.uniforms;
+    skyUniforms['rayleigh'].value = 1.6;
+    skyUniforms['mieCoefficient'].value = 0.0055;
+    skyUniforms['mieDirectionalG'].value = 0.82;
+    skyUniforms['sunSize'].value = 1.1;
+    skyUniforms['cloudScale'].value = 0.00022;
+    skyUniforms['cloudSpeed'].value = 0.000018;
+    skyUniforms['cloudCoverage'].value = 0.36;
+    skyUniforms['cloudDensity'].value = 0.32;
+    skyUniforms['cloudElevation'].value = 0.45;
+    this.scene.add(this.sky);
 
     // Studio RoomEnvironment reflection map on every device (same brightness on software WebGL)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -113,27 +171,27 @@ export class GameScene {
     pmrem.dispose();
 
     // Camera (60° FOV gives spacious street & storefront visibility on desktop & mobile portrait)
-    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.2, 180);
+    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.2, 650);
     this.thirdPersonCam = new ThirdPersonCamera(this.camera);
 
     // Balanced warm/cool outdoor daylight lighting rig (1 shadow caster only)
-    this.hemiLight = new THREE.HemisphereLight('#c4e2ff', '#5d6c52', 0.62);
+    this.hemiLight = new THREE.HemisphereLight('#b8dcff', '#5a6850', 0.62);
     this.hemiLight.position.set(0, 50, 0);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#ffe9c4', 1.48);
+    this.sunLight = new THREE.DirectionalLight('#ffddb0', 1.48);
     this.sunLight.position.set(22, 34, 18);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 90;
-    const d = 28;
+    this.sunLight.shadow.camera.far = 110;
+    const d = 32;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.02;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
 
     // Procedural Textures
@@ -177,6 +235,44 @@ export class GameScene {
       this.thirdPersonCam.updateTitleTour(0.016);
     }
 
+    // Restore persisted FPS monitor preference
+    try {
+      const savedFps = window.localStorage.getItem('kota_niaga_show_fps');
+      this.showFpsMonitor = savedFps === '1';
+    } catch {
+      this.showFpsMonitor = false;
+    }
+
+    // Apply initial natural day-night lighting state & optional query params
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('fps') === '1') {
+      this.showFpsMonitor = true;
+    }
+    const timeParam = params.get('time');
+    if (
+      timeParam === 'morning' ||
+      timeParam === 'noon' ||
+      timeParam === 'sunset' ||
+      timeParam === 'night'
+    ) {
+      this.timeMode = timeParam;
+      this.timeMinutes = TIME_PRESET_MINUTES[timeParam];
+    }
+    this.isFullscreen = isFullscreenActive();
+    this.worldManager.applyQuality(this.quality);
+    this.applyDayNightLighting(this.timeMinutes);
+
+    // Optional verification shortcut to inspect interior store products up close
+    if (params.get('inside') === '1' && this.phase === 'playing') {
+      this.player.x = 0.2;
+      this.player.z = -4.2;
+      this.player.y = 0.14;
+      this.player.yaw = -Math.PI / 2;
+      this.thirdPersonCam.yaw = -1.2;
+      this.thirdPersonCam.pitch = 0.06;
+      this.thirdPersonCam.distance = 2.6;
+    }
+
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -192,7 +288,14 @@ export class GameScene {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
+    window.addEventListener('resize', this.handleWindowResize);
     document.addEventListener('visibilitychange', this.handleVisibility);
+
+    this.unsubFullscreen = subscribeFullscreenChange((active) => {
+      this.isFullscreen = active;
+      this.handleResize();
+      this.pushHudSnapshot(true);
+    });
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
@@ -205,6 +308,10 @@ export class GameScene {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
   }
+
+  private handleWindowResize = (): void => {
+    this.handleResize();
+  };
 
   private handleContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
@@ -322,14 +429,70 @@ export class GameScene {
   setQuality(q: GraphicsQuality): void {
     this.quality = q;
     this.applyQualitySettings(q);
+    this.worldManager.applyQuality(q);
     this.showToast(
       `Kualitas grafis diubah ke ${q === 'low' ? 'Rendah' : q === 'medium' ? 'Sedang' : 'Tinggi'}.`,
     );
     this.pushHudSnapshot(true);
   }
 
+  setShowFpsMonitor(show: boolean): void {
+    this.showFpsMonitor = show;
+    try {
+      window.localStorage.setItem('kota_niaga_show_fps', show ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  async toggleFullscreen(): Promise<void> {
+    if (isFullscreenActive()) {
+      const res = await exitAppFullscreen();
+      this.isFullscreen = res.active;
+      this.handleResize();
+      this.showToast(res.ok ? 'Keluar dari mode layar penuh.' : 'Gagal keluar dari layar penuh.');
+    } else {
+      const res = await requestAppFullscreen(document.documentElement);
+      this.isFullscreen = res.active;
+      this.handleResize();
+      if (res.ok) {
+        const isPortrait = window.innerHeight > window.innerWidth && window.innerWidth <= 900;
+        this.showToast(
+          isPortrait
+            ? 'Layar penuh aktif. Putar perangkat ke landscape untuk kenyamanan terbaik.'
+            : 'Mode layar penuh aktif. Tekan Esc untuk keluar.',
+        );
+      } else {
+        this.showToast(
+          res.reason === 'unsupported'
+            ? 'Mode layar penuh tidak didukung di browser ini.'
+            : 'Permintaan layar penuh ditolak oleh browser.',
+        );
+      }
+    }
+    this.pushHudSnapshot(true);
+  }
+
   setTouchMode(mode: TouchMode): void {
     this.touchMode = mode;
+    this.pushHudSnapshot(true);
+  }
+
+  setTimeMode(mode: TimeOfDayMode): void {
+    this.timeMode = mode;
+    if (mode !== 'auto') {
+      this.timeMinutes = TIME_PRESET_MINUTES[mode];
+      this.applyDayNightLighting(this.timeMinutes);
+    }
+    const labelMap: Record<TimeOfDayMode, string> = {
+      auto: 'Otomatis',
+      morning: 'Pagi (08:30)',
+      noon: 'Siang (12:30)',
+      sunset: 'Sore (17:25)',
+      night: 'Malam (20:45)',
+    };
+    this.showToast(`Pencahayaan waktu diatur ke ${labelMap[mode]}.`);
     this.pushHudSnapshot(true);
   }
 
@@ -371,15 +534,29 @@ export class GameScene {
       this.renderer.shadowMap.enabled = false;
       return;
     }
+    const dpr = window.devicePixelRatio || 1;
     if (q === 'low') {
-      this.renderer.setPixelRatio(1);
+      this.renderer.setPixelRatio(Math.min(dpr, 0.85));
       this.renderer.shadowMap.enabled = false;
+      if (this.sunLight) this.sunLight.castShadow = false;
     } else if (q === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.4));
       this.renderer.shadowMap.enabled = true;
+      if (this.sunLight) {
+        this.sunLight.castShadow = true;
+        this.sunLight.shadow.mapSize.set(1024, 1024);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
       this.renderer.shadowMap.enabled = true;
+      if (this.sunLight) {
+        this.sunLight.castShadow = true;
+        this.sunLight.shadow.mapSize.set(2048, 2048);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
     }
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -452,6 +629,86 @@ export class GameScene {
     this.pushHudSnapshot(true);
   }
 
+  private applyDayNightLighting(minutes: number): void {
+    const wrapped = ((minutes % 1440) + 1440) % 1440;
+    const hours = wrapped / 60;
+
+    // Natural solar arc: sunrise ~06:00, solar noon ~12:00, sunset ~18:00
+    const sunAngle = ((hours - 6) / 12) * Math.PI; // 0 at 06:00, PI/2 at 12:00, PI at 18:00
+    const elevSin = Math.sin(sunAngle); // >0 daytime, <=0 night
+    const elevRad = THREE.MathUtils.clamp(elevSin * 1.05, -0.35, 1.05);
+    const azimuth = THREE.MathUtils.lerp(-1.1, 1.15, THREE.MathUtils.clamp((hours - 6) / 12, 0, 1));
+
+    const dayFactor = THREE.MathUtils.smoothstep(elevSin, -0.14, 0.28);
+    const nightFactor = 1 - dayFactor;
+    // Golden hour peaks around sunrise (~06:00–07:45) and sunset (~16:30–18:30)
+    const goldenBand = Math.exp(-Math.pow((elevSin - 0.14) / 0.22, 2)) * (hours >= 5 && hours <= 19.5 ? 1 : 0);
+    const isAfternoon = hours >= 12;
+
+    // Keep sun above a soft floor for Sky scattering so sunset/dawn glow smoothly
+    const phi = THREE.MathUtils.degToRad(90 - Math.max(elevRad * 56, -4));
+    const theta = azimuth + 0.55;
+    _sunDir.setFromSphericalCoords(1, phi, theta);
+
+    // Update Sky dome uniforms
+    const skyUniforms = this.sky.material.uniforms;
+    skyUniforms['sunPosition'].value.copy(_sunDir);
+    skyUniforms['rayleigh'].value = THREE.MathUtils.lerp(1.45, 3.2, goldenBand);
+    skyUniforms['mieCoefficient'].value = THREE.MathUtils.lerp(0.005, 0.018, goldenBand);
+    skyUniforms['showSunDisc'].value = dayFactor > 0.18 ? 1 : 0;
+    skyUniforms['time'].value = this.elapsedSeconds;
+
+    // At night, smoothly crossfade out bright Sky box into deep night backdrop
+    this.sky.visible = nightFactor < 0.92;
+
+    // Directional sun / moonlight
+    if (dayFactor > 0.08) {
+      this.sunLight.position.set(_sunDir.x * 46, Math.max(_sunDir.y * 46, 10), _sunDir.z * 46 + 10);
+      _tmpColor.copy(isAfternoon ? _colDaySun : _colMorningSun).lerp(_colSunsetSun, goldenBand * 0.92);
+      this.sunLight.color.copy(_tmpColor);
+      this.sunLight.intensity = THREE.MathUtils.lerp(0.22, 1.56, dayFactor) * (1 - goldenBand * 0.08);
+    } else {
+      // Soft cool moonlight from opposite quadrant so architecture stays legible at night
+      this.sunLight.position.set(-20, 28, 16);
+      this.sunLight.color.copy(_colMoonSun);
+      this.sunLight.intensity = 0.28;
+    }
+
+    // Hemisphere ambient fill
+    _tmpColor.copy(_colDayHemiSky).lerp(_colSunsetHemiSky, goldenBand * 0.85).lerp(_colNightHemiSky, nightFactor);
+    _tmpColor2.copy(_colDayHemiGround).lerp(_colNightHemiGround, nightFactor);
+    this.hemiLight.color.copy(_tmpColor);
+    this.hemiLight.groundColor.copy(_tmpColor2);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.14, 0.56, dayFactor);
+
+    // Modulate IBL reflection brightness so Night & Golden Hour are truly moody, not white-washed
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.82, 0.42, goldenBand * 0.85),
+      0.1,
+      nightFactor,
+    );
+
+    // Fog & background matched cleanly to horizon
+    _tmpColor.copy(_colDayFog).lerp(_colSunsetFog, goldenBand * 0.88).lerp(_colNightFog, nightFactor);
+    this.fog.color.copy(_tmpColor);
+    this.fog.near = THREE.MathUtils.lerp(30, 52, dayFactor);
+    this.fog.far = THREE.MathUtils.lerp(105, 146, dayFactor);
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(nightFactor > 0.5 ? _colNightSky : _tmpColor);
+    }
+
+    // Tone mapping exposure stays balanced across bright noon, golden hour & night
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.88, 0.82, goldenBand * 0.55),
+      0.96,
+      nightFactor * 0.5,
+    );
+
+    // Drive emissive streetlamps, sconces, illuminated signage & moving car headlights
+    this.worldManager.updateLighting(nightFactor);
+    this.buildingManager.updateLighting(nightFactor);
+  }
+
   private getClockInfo(): { text: string; period: 'Pagi' | 'Siang' | 'Sore' | 'Malam' } {
     const wrapped = ((Math.floor(this.timeMinutes) % 1440) + 1440) % 1440;
     const h = Math.floor(wrapped / 60);
@@ -499,6 +756,7 @@ export class GameScene {
       isRunning: this.lastIsRunning,
       clockText: clock.text,
       dayPeriod: clock.period,
+      timeMode: this.timeMode,
       business: this.businessManager.getSnapshot(doorOpen, isInside),
       activePrompt: nearest ? nearest.prompt : null,
       toast: this.toast ? { id: this.toast.id, message: this.toast.message } : null,
@@ -506,6 +764,10 @@ export class GameScene {
       touchMode: this.touchMode,
       muted: this.audio.isMuted(),
       fps: this.fpsValue,
+      frameTimeMs: this.frameTimeMs,
+      showFpsMonitor: this.showFpsMonitor,
+      isFullscreen: this.isFullscreen,
+      fullscreenSupported: isFullscreenSupported(),
       stageLabel: 'Tahap 1 · Prototype 3D',
     });
   }
@@ -551,16 +813,24 @@ export class GameScene {
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+    // Authentic real-time FPS & frame-time measurement (updated every ~0.4s, never every frame)
     this.fpsAccum += rawDt;
     this.fpsFrames += 1;
-    if (this.fpsAccum >= 0.5) {
-      this.fpsValue = Math.round(this.fpsFrames / this.fpsAccum);
+    if (this.fpsAccum >= 0.4) {
+      this.fpsValue = Math.max(1, Math.round(this.fpsFrames / this.fpsAccum));
+      this.frameTimeMs = Number(((this.fpsAccum / this.fpsFrames) * 1000).toFixed(1));
       this.fpsAccum = 0;
       this.fpsFrames = 0;
+      if (this.showFpsMonitor && this.phase === 'playing') {
+        this.pushHudSnapshot(true);
+      }
     }
 
+    this.elapsedSeconds += dt;
+
     if (this.phase === 'title') {
-      this.worldManager.update(dt);
+      this.sky.material.uniforms['time'].value = this.elapsedSeconds;
+      this.worldManager.update(dt, this.camera.position.x, this.camera.position.z);
       this.buildingManager.update(dt, this.player.x, this.player.z);
       this.player.update(
         dt,
@@ -572,8 +842,13 @@ export class GameScene {
       );
       this.thirdPersonCam.updateTitleTour(dt);
     } else if (this.phase === 'playing') {
-      this.timeMinutes += dt * 0.45; // Gentle clock progression during exploration
-      this.worldManager.update(dt);
+      if (this.timeMode === 'auto') {
+        this.timeMinutes += dt * 0.75; // Smooth natural day-night cycle
+        this.applyDayNightLighting(this.timeMinutes);
+      } else {
+        this.sky.material.uniforms['time'].value = this.elapsedSeconds;
+      }
+      this.worldManager.update(dt, this.camera.position.x, this.camera.position.z);
       this.buildingManager.update(dt, this.player.x, this.player.z, (opening) => {
         this.audio.playDoorSlide(opening);
       });
@@ -627,7 +902,10 @@ export class GameScene {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
+    window.removeEventListener('resize', this.handleWindowResize);
     document.removeEventListener('visibilitychange', this.handleVisibility);
+    this.unsubFullscreen?.();
+    this.unsubFullscreen = null;
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
@@ -638,6 +916,8 @@ export class GameScene {
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
 
     this.resizeObserver?.disconnect();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
     this.player.character.dispose();
     this.buildingManager.dispose();
     this.worldManager.dispose();
