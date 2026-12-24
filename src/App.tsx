@@ -55,18 +55,23 @@ export default function App() {
     const initialPhase = autostart ? 'playing' : 'title';
     document.body.dataset.state = initialPhase;
 
-    const gameScene = new GameScene(
-      container,
-      {
-        onHudUpdate: (snapshot) => setHud(snapshot),
-        onWebGLContextLost: () => setContextLost(true),
-      },
-      initialPhase,
-    );
-    sceneRef.current = gameScene;
+    let gameScene: GameScene | null = null;
+    try {
+      gameScene = new GameScene(
+        container,
+        {
+          onHudUpdate: (snapshot) => setHud(snapshot),
+          onWebGLContextLost: () => setContextLost(true),
+        },
+        initialPhase,
+      );
+      sceneRef.current = gameScene;
+    } catch {
+      setContextLost(true);
+    }
 
     return () => {
-      gameScene.dispose();
+      gameScene?.dispose();
       sceneRef.current = null;
     };
   }, []);
